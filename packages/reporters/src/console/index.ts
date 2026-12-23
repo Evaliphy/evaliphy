@@ -26,6 +26,8 @@ export class ConsoleReporter implements EvaliphyReporter {
   private startTime: number = 0;
   private runTimestamp: string = '';
   private failures: TestFailPayload[] = [];
+  private passedAssertions: number = 0;
+  private failedAssertions: number = 0;
   private spinnerFrames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
   private spinnerIndex = 0;
   private spinnerTimer: ReturnType<typeof setInterval> | null = null;
@@ -68,10 +70,44 @@ export class ConsoleReporter implements EvaliphyReporter {
     return pc.dim('─'.repeat(width));
   }
 
+  private countAssertions(result?: any): { passed: number; failed: number; total: number } {
+    const assertions = result?.assertions;
+    if (!assertions) return { passed: 0, failed: 0, total: 0 };
+
+    let passed = 0;
+    let failed = 0;
+
+    if (Array.isArray(assertions)) {
+      for (const assertion of assertions) {
+        if (assertion?.passed) passed++;
+        else failed++;
+      }
+    } else if (typeof assertions === 'object') {
+      for (const list of Object.values(assertions)) {
+        if (Array.isArray(list)) {
+          for (const assertion of list) {
+            if (assertion?.passed) passed++;
+            else failed++;
+          }
+        }
+      }
+    }
+
+    return { passed, failed, total: passed + failed };
+  }
+
+  private formatAssertionCount(counts: { passed: number; failed: number; total: number }): string {
+    if (counts.total === 0) return '';
+    const label = `${counts.passed}/${counts.total} assertions`;
+    return counts.failed > 0 ? ` ${pc.yellow(`(${label})`)}` : ` ${pc.dim(`(${label})`)}`;
+  }
+
   onRunStart(payload: RunStartPayload) {
     this.startTime = Date.now();
     this.runTimestamp = new Date().toISOString();
     this.failures = [];
+    this.passedAssertions = 0;
+    this.failedAssertions = 0;
     
     console.log(`\n ${pc.cyan(pc.bold('evaliphy'))} ${pc.dim('v1.0.0')}`);
     console.log(this.getSeparator());
@@ -94,22 +130,30 @@ export class ConsoleReporter implements EvaliphyReporter {
 
   onTestPass(payload: TestPassPayload) {
     this.stopSpinner();
+    const counts = this.countAssertions(payload.result);
+    this.passedAssertions += counts.passed;
+    this.failedAssertions += counts.failed;
     if (process.stdout.isTTY) {
       process.stdout.write('\r');
     }
     const duration = this.formatDuration(payload.duration);
     const durationStr = payload.duration > this.options.showSlowAt ? pc.yellow(duration) : pc.dim(duration);
-    console.log(`  ${pc.green('✓')} ${pc.white(payload.testName.padEnd(40))} ${durationStr.padStart(10)}`);
+    const assertionSuffix = this.formatAssertionCount(counts);
+    console.log(`  ${pc.green('✓')} ${pc.white(payload.testName.padEnd(40))} ${durationStr.padStart(10)}${assertionSuffix}`);
   }
 
   onTestFail(payload: TestFailPayload) {
     this.stopSpinner();
     this.failures.push(payload);
+    const counts = this.countAssertions(payload.result);
+    this.passedAssertions += counts.passed;
+    this.failedAssertions += counts.failed;
     if (process.stdout.isTTY) {
       process.stdout.write('\r');
     }
     const duration = this.formatDuration(payload.duration);
-    console.log(`  ${pc.red('✗')} ${pc.red(payload.testName.padEnd(40))} ${pc.red(duration).padStart(10)}`);
+    const assertionSuffix = this.formatAssertionCount(counts);
+    console.log(`  ${pc.red('✗')} ${pc.red(payload.testName.padEnd(40))} ${pc.red(duration).padStart(10)}${assertionSuffix}`);
   }
 
   onTestRetry(payload: TestRetryPayload) {
@@ -152,12 +196,14 @@ export class ConsoleReporter implements EvaliphyReporter {
     }
 
     const total = payload.passed + payload.failed;
+    const totalAssertions = this.passedAssertions + this.failedAssertions;
     const duration = this.formatDuration(payload.duration);
 
     console.log('\n' + this.getSeparator());
     
     const summary = [
       pc.bold('Tests:       ') + (payload.failed > 0 ? pc.red(`${payload.failed} failed`) + pc.dim(', ') : '') + pc.green(`${payload.passed} passed`) + pc.dim(`, ${total} total`),
+      pc.bold('Assertions:  ') + (this.failedAssertions > 0 ? pc.red(`${this.failedAssertions} failed`) + pc.dim(', ') : '') + pc.green(`${this.passedAssertions} passed`) + pc.dim(`, ${totalAssertions} total`),
       pc.bold('Time:        ') + pc.white(duration),
       pc.bold('Run ID:      ') + pc.dim(payload.runId),
       pc.bold('HTML Report: ') + pc.dim('reports/run-' + this.runTimestamp.replace(/[:.]/g, '-') + '/report.html')
